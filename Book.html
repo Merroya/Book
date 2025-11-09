@@ -1,0 +1,120 @@
+CREATE TABLE IF NOT EXISTS books (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    author TEXT NOT NULL,
+    genre TEXT,
+    year INTEGER,
+    price REAL DEFAULT 0,
+    available INTEGER DEFAULT 1,   -- 1 = доступна, 0 = недоступна
+    added_by TEXT
+);
+
+CREATE TABLE IF NOT EXISTS rentals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id INTEGER,
+    user TEXT,
+    rent_start DATE,
+    rent_end DATE,
+    FOREIGN KEY(book_id) REFERENCES books(id)
+);
+app.get("/books", async (req, res) => {
+  const { genre, author, year } = req.query;
+  let query = "SELECT * FROM books WHERE 1=1";
+  const params = [];
+
+  if (genre) { query += " AND genre = ?"; params.push(genre); }
+  if (author) { query += " AND author = ?"; params.push(author); }
+  if (year) { query += " AND year = ?"; params.push(year); }
+
+  const books = await db.all(query, params);
+  res.json(books);
+});
+app.post("/rent", async (req, res) => {
+  const { book_id, user, period } = req.body; // period: "2w", "1m", "3m"
+
+  const book = await db.get("SELECT * FROM books WHERE id = ?", [book_id]);
+  if (!book || !book.available) return res.status(400).json({ message: "Книга недоступна" });
+
+  const now = new Date();
+  let rentEnd = new Date();
+
+  if (period === "2w") rentEnd.setDate(now.getDate() + 14);
+  else if (period === "1m") rentEnd.setMonth(now.getMonth() + 1);
+  else if (period === "3m") rentEnd.setMonth(now.getMonth() + 3);
+  else return res.status(400).json({ message: "Неверный период аренды" });
+
+  await db.run("INSERT INTO rentals (book_id, user, rent_start, rent_end) VALUES (?, ?, ?, ?)",
+    [book_id, user, now.toISOString(), rentEnd.toISOString()]);
+
+  await db.run("UPDATE books SET available = 0 WHERE id = ?", [book_id]);
+
+  res.json({ message: `Книга арендована до ${rentEnd.toDateString()}` });
+});
+app.put("/admin/book/:id", async (req, res) => {
+  const { id } = req.params;
+  const { price, available } = req.body;
+
+  const book = await db.get("SELECT * FROM books WHERE id = ?", [id]);
+  if (!book) return res.status(404).json({ message: "Книга не найдена" });
+
+  await db.run("UPDATE books SET price = ?, available = ? WHERE id = ?", [price ?? book.price, available ?? book.available, id]);
+  res.json({ message: "Книга обновлена" });
+});
+import cron from "node-cron";
+import nodemailer from "nodemailer"; // пример для email-уведомлений
+
+cron.schedule("0 9 * * *", async () => { // каждый день в 9 утра
+  const now = new Date();
+  const upcoming = await db.all(`
+    SELECT * FROM rentals WHERE julianday(rent_end) - julianday(?) BETWEEN 0 AND 1
+  `, [now.toISOString()]);
+
+  upcoming.forEach(rental => {
+    console.log(`Напоминание пользователю ${rental.user}: аренда книги ${rental.book_id} заканчивается ${rental.rent_end}`);
+    // здесь можно отправлять email через nodemailer
+  });
+});
+<select id="filterGenre"><option value="">Все жанры</option></select>
+<select id="filterAuthor"><option value="">Все авторы</option></select>
+<select id="filterYear"><option value="">Все года</option></select>
+<button id="filterBtn">Фильтровать</button>
+
+<div id="booksList"></div>
+async function fetchBooks() {
+  const genre = document.getElementById("filterGenre").value;
+  const author = document.getElementById("filterAuthor").value;
+  const year = document.getElementById("filterYear").value;
+
+  const query = new URLSearchParams({ genre, author, year }).toString();
+  const res = await fetch(`/books?${query}`);
+  const books = await res.json();
+
+  document.getElementById("booksList").innerHTML = books.map(b => `
+    <div class="border p-2 rounded bg-white flex justify-between items-center">
+      <span>${b.title} — ${b.author} (${b.genre || "не указан"}, ${b.year || ""}) Цена: ${b.price}</span>
+      ${b.available ? `<button onclick="rentBook(${b.id})" class="bg-green-500 text-white px-2 py-1 rounded">Арендовать</button>` : `<span class="text-red-500">Недоступна</span>`}
+    </div>
+  `).join("");
+}
+
+async function rentBook(bookId) {
+  const period = prompt("Выберите период аренды: 2w, 1m, 3m");
+  const user = prompt("Введите ваше имя");
+  const res = await fetch("/rent", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ book_id: bookId, user, period })
+  });
+  alert((await res.json()).message);
+  fetchBooks();
+}
+async function updateBook(bookId) {
+  const price = prompt("Новая цена");
+  const available = confirm("Доступна ли книга?") ? 1 : 0;
+  await fetch(`/admin/book/${bookId}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ price, available })
+  });
+  fetchBooks();
+}
